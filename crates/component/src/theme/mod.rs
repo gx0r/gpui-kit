@@ -3,8 +3,8 @@ use crate::{
     scroll::ScrollbarMode, sheet::SheetSettings,
 };
 use gpui::{
-    App, Global, Hsla, IsZero as _, Pixels, SharedString, Window, WindowAppearance,
-    prelude::FluentBuilder as _, px,
+    App, Global, Hsla, IsZero as _, OperatingSystem, Pixels, SharedString, Window,
+    WindowAppearance, prelude::FluentBuilder as _, px,
 };
 pub use gpui_base::{
     ColorTokens, RadiusTokens, SemanticThemeTokens, ShadowTokens, SpacingTokens, TextStyleToken,
@@ -142,14 +142,24 @@ fn scrollbar_motion(mode: ScrollbarMode) -> gpui_base::ScrollbarMotion {
         })
 }
 
-/// Windows reveals auto-hidden scrollbars on hover and otherwise always shows
-/// them; macOS reveals auto-hidden ones only while scrolling.
-fn system_scrollbar_mode(auto_hide: bool, is_windows: bool) -> ScrollbarMode {
-    match (auto_hide, is_windows) {
-        (true, true) => ScrollbarMode::Hover,
-        (true, false) => ScrollbarMode::Scrolling,
-        (false, true) => ScrollbarMode::Always,
-        (false, false) => ScrollbarMode::Hover,
+/// Picks when scrollbars show, from the OS and its auto-hide setting.
+///
+/// With auto-hide on, Windows shows them on hover and macOS while scrolling.
+/// With it off, both always show them. On Linux, GPUI always says auto-hide is
+/// off without checking, so we show them on hover instead.
+fn system_scrollbar_mode(auto_hide: bool, os: OperatingSystem) -> ScrollbarMode {
+    match (os, auto_hide) {
+        (OperatingSystem::Windows, true) => ScrollbarMode::Hover,
+        (OperatingSystem::Windows | OperatingSystem::Mac, false) => ScrollbarMode::Always,
+        (
+            OperatingSystem::Linux
+            | OperatingSystem::FreeBsd
+            | OperatingSystem::Ios
+            | OperatingSystem::Android
+            | OperatingSystem::Unknown,
+            false,
+        ) => ScrollbarMode::Hover,
+        (_, true) => ScrollbarMode::Scrolling,
     }
 }
 
@@ -395,10 +405,7 @@ impl Theme {
 
     /// Sync the Scrollbar showing behavior with the system
     pub fn sync_scrollbar_appearance(cx: &mut App) {
-        let mode = system_scrollbar_mode(
-            cx.should_auto_hide_scrollbars(),
-            cfg!(target_os = "windows"),
-        );
+        let mode = system_scrollbar_mode(cx.should_auto_hide_scrollbars(), cx.platform_info().os);
         Self::set_scrollbar_mode(mode, cx);
     }
 
@@ -707,7 +714,7 @@ impl Theme {
 mod semantic_token_tests {
     use gpui::{Hsla, IsZero as _, px};
 
-    use super::{RADIUS_FULL, ScrollbarMode, Theme, system_scrollbar_mode};
+    use super::{OperatingSystem, RADIUS_FULL, ScrollbarMode, Theme, system_scrollbar_mode};
 
     #[test]
     fn semantic_colors_are_a_live_projection_of_legacy_fields() {
@@ -781,10 +788,31 @@ mod semantic_token_tests {
 
     #[test]
     fn system_scrollbar_mode_follows_the_platform_convention() {
-        assert_eq!(system_scrollbar_mode(true, true), ScrollbarMode::Hover);
-        assert_eq!(system_scrollbar_mode(false, true), ScrollbarMode::Always);
-        assert_eq!(system_scrollbar_mode(true, false), ScrollbarMode::Scrolling);
-        assert_eq!(system_scrollbar_mode(false, false), ScrollbarMode::Hover);
+        use OperatingSystem::*;
+        assert_eq!(system_scrollbar_mode(true, Windows), ScrollbarMode::Hover);
+        assert_eq!(system_scrollbar_mode(false, Windows), ScrollbarMode::Always);
+        assert_eq!(system_scrollbar_mode(true, Mac), ScrollbarMode::Scrolling);
+        // System Settings > Appearance > Show scroll bars: Always.
+        assert_eq!(system_scrollbar_mode(false, Mac), ScrollbarMode::Always);
+        assert_eq!(system_scrollbar_mode(true, Linux), ScrollbarMode::Scrolling);
+        assert_eq!(system_scrollbar_mode(false, Linux), ScrollbarMode::Hover);
+        assert_eq!(system_scrollbar_mode(true, Ios), ScrollbarMode::Scrolling);
+    }
+
+    /// Uses the OS the app is running on, not the one it was built for.
+    #[gpui::test]
+    fn sync_scrollbar_appearance_follows_the_runtime_os(cx: &mut gpui::TestAppContext) {
+        cx.set_platform_info(gpui::PlatformInfo {
+            os: OperatingSystem::Linux,
+            target: gpui::PlatformTarget::Web,
+        });
+        cx.update(|cx| {
+            crate::init(cx);
+            // Auto-hide is always off in tests.
+            assert!(!cx.should_auto_hide_scrollbars());
+            Theme::sync_scrollbar_appearance(cx);
+            assert_eq!(Theme::global(cx).scrollbar_mode, ScrollbarMode::Hover);
+        });
     }
 
     #[test]
